@@ -46,7 +46,7 @@ def _int(value, low, high):
 
 def _selector(value):
     text = _text(value, 32)
-    if any(char not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-" for char in text):
+    if any(char not in "abcdefghijklmnopqrstuvwxyz0123456789-" for char in text):
         raise ValueError(ERROR)
     return text
 
@@ -62,7 +62,7 @@ def _hex(value, length):
 
 def canonical_message(raw):
     """Serialize a selector bundle into the bytes a monitor compares."""
-    return json.dumps(raw, ensure_ascii=True).encode("ascii")
+    return json.dumps(raw, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode("ascii")
 
 
 def digest_of(raw):
@@ -140,7 +140,7 @@ def check_keys(state):
         for name in hashes:
             if name not in HASHES:
                 raise ValueError(ERROR)
-        if hashes != sorted(hashes):
+        if len(set(hashes)) != len(hashes) or hashes != sorted(hashes):
             raise ValueError(ERROR)
         flags = item["t"]
         if not isinstance(flags, list) or len(flags) > 2:
@@ -196,19 +196,23 @@ def check_signatures(state):
         algo = _text(item["algo"], 24)
         if algo not in ALGOS:
             raise ValueError(ERROR)
-        if ALGOS[algo][0] not in KEY_TYPES:
+        key_type, hash_name = ALGOS[algo]
+        if key_type != record["k"]:
             raise ValueError(ERROR)
-        hash_name = ALGOS[algo][1]
         if hash_name not in record["h"]:
             raise ValueError(ERROR)
+        if record["revoked"]:
+            raise ValueError(ERROR)
         signing_domain = _text(item["d"], 64)
-        if not signing_domain.endswith(state["domain"]):
+        if signing_domain != state["domain"] and not signing_domain.endswith("." + state["domain"]):
             raise ValueError(ERROR)
         identity = _text(item["i"], 96)
         if identity.count("@") != 1:
             raise ValueError(ERROR)
         local, host = identity.split("@")
         if not local or (host != signing_domain and not host.endswith("." + signing_domain)):
+            raise ValueError(ERROR)
+        if "s" in record["t"] and host != signing_domain:
             raise ValueError(ERROR)
         body_hash = _hex(item["bh"], 64)
         signature = _text(item["b"], 1024)
@@ -248,9 +252,9 @@ def judge_policy(state, policy=DEFAULT_POLICY, now=0):
     used = []
     weak = False
     for item in state["signatures"]:
-        if now - item["timestamp"] > MAX_AGE:
+        if item["timestamp"] > now or now - item["timestamp"] > MAX_AGE:
             raise ValueError(ERROR)
-        if item["expires"] and now > item["expires"]:
+        if item["expires"] and now >= item["expires"]:
             raise ValueError(ERROR)
         if item["selector"] not in used:
             used.append(item["selector"])
@@ -273,7 +277,7 @@ def _refuse(stage, reason):
         "state": "rejected",
         "stage": stage,
         "reason": reason,
-        "stages": list(STAGES[: STAGES.index(stage)]),
+        "stages": list(STAGES[: STAGES.index(stage) + 1]),
         "domain": "",
         "used": [],
         "weak": False,
